@@ -45,8 +45,14 @@ Install the Python dependencies with [uv](https://docs.astral.sh/uv/):
     uv sync
 ```
 
-Parse experiment data and display dominant frequencies:
+Capture the raw UART byte stream or a timestamped hex log, then reassemble chunks
+and write the full spectrum to CSV:
 
 ```powershell
-    uv run python utils/parser.py <path/to/data>
+    uv run python utils/parser.py <uart_capture> [spectrum.csv]
 ```
+
+Each packet is at most 64 bytes: `SP`, protocol version, little-endian frame/chunk
+indices and count, payload length, CRC-16/CCITT-FALSE, then payload. Payload
+values are little-endian `uint16_t` milligravity magnitudes, ordered X/Y/Z then
+FFT bins 3 through 512 (0.586 through 100 Hz at 800 Hz sampling).

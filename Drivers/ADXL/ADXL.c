@@ -51,12 +51,22 @@ typedef struct
   TIM_HandleTypeDef *timer;
   uint16_t gpio_pin;
   uint8_t buf[2][RECV_BUF_SIZE];
-  uint16_t cur_idx;
-  uint8_t buf_id;
-  int8_t frame_ready;
+  volatile uint8_t buf_state[2];
+  volatile uint16_t cur_idx;
+  volatile uint8_t buf_id;
+  volatile bool capture_paused;
 } adxl_t;
 
-static volatile adxl_t adxl = {.frame_ready = -1};
+enum
+{
+  ADXL_BUF_FREE,
+  ADXL_BUF_FILLING,
+  ADXL_BUF_READY,
+  ADXL_BUF_PROCESSING
+};
+
+static adxl_t adxl = {.buf_state = {ADXL_BUF_FILLING, ADXL_BUF_FREE}};
+static int8_t processing_id = -1;
 
 static adxl_status_t adxl_write_reg(uint8_t address, uint8_t value)
 {
@@ -142,16 +152,58 @@ float adxl_get_scaled(int16_t v, uint8_t axis)
 
 uint8_t *adxl_acquire_frame(void)
 {
-  int frame_ready = adxl.frame_ready;
-  if (frame_ready >= 0)
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+
+  if (processing_id >= 0)
   {
-    adxl.frame_ready = -1;
-    return adxl.buf[frame_ready];
+    __set_PRIMASK(primask);
+    return NULL;
+  }
+
+  for (uint8_t i = 0; i < 2U; ++i)
+  {
+    if (adxl.buf_state[i] == ADXL_BUF_READY)
+    {
+      adxl.buf_state[i] = ADXL_BUF_PROCESSING;
+      processing_id = (int8_t)i;
+      __set_PRIMASK(primask);
+      return adxl.buf[i];
+    }
+  }
+
+  __set_PRIMASK(primask);
+  return NULL;
+}
+
+adxl_status_t adxl_release_frame(const uint8_t *frame)
+{
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+
+  if (processing_id < 0 || frame != adxl.buf[(uint8_t)processing_id])
+  {
+    __set_PRIMASK(primask);
+    return ADXL_ERR;
+  }
+
+  uint8_t released_id = (uint8_t)processing_id;
+  processing_id = -1;
+
+  if (adxl.capture_paused)
+  {
+    adxl.buf_state[released_id] = ADXL_BUF_FILLING;
+    adxl.buf_id = released_id;
+    adxl.cur_idx = 0U;
+    adxl.capture_paused = false;
   }
   else
   {
-    return NULL;
+    adxl.buf_state[released_id] = ADXL_BUF_FREE;
   }
+
+  __set_PRIMASK(primask);
+  return ADXL_OK;
 }
 
 adxl_status_t adxl_init(const adxl_config_t *config)
@@ -165,6 +217,12 @@ adxl_status_t adxl_init(const adxl_config_t *config)
   adxl.gpio_port = config->spi_cs_port;
   adxl.gpio_pin = config->spi_cs_pin;
   adxl.timer = config->htim;
+  adxl.buf_state[0] = ADXL_BUF_FILLING;
+  adxl.buf_state[1] = ADXL_BUF_FREE;
+  adxl.buf_id = 0U;
+  adxl.cur_idx = 0U;
+  adxl.capture_paused = false;
+  processing_id = -1;
 
   HAL_GPIO_WritePin(adxl.gpio_port, adxl.gpio_pin, GPIO_PIN_RESET);
 
@@ -262,6 +320,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     return;
   }
 
+  if (adxl.capture_paused || adxl.buf_state[adxl.buf_id] != ADXL_BUF_FILLING)
+  {
+    return;
+  }
+
   if (adxl.hspi->State != HAL_SPI_STATE_READY)
   {
     return;
@@ -292,12 +355,22 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
     if (adxl.cur_idx >= RECV_BUF_SIZE)
     {
-      if (adxl.frame_ready < 0)
+      uint8_t completed_id = adxl.buf_id;
+      adxl.buf_state[completed_id] = ADXL_BUF_READY;
+
+      uint8_t free_id = (uint8_t)(completed_id ^ 1U);
+      if (adxl.buf_state[free_id] == ADXL_BUF_FREE)
       {
-        adxl.frame_ready = adxl.buf_id;
-        adxl.buf_id ^= 1;
+        adxl.buf_state[free_id] = ADXL_BUF_FILLING;
+        adxl.buf_id = free_id;
+        adxl.cur_idx = 0U;
       }
-      adxl.cur_idx = 0;
+      else
+      {
+        adxl.capture_paused = true;
+        adxl.cur_idx = 0U;
+        break;
+      }
     }
   }
 }

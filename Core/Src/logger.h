@@ -5,7 +5,8 @@
 #include <stdbool.h>
 
 bool logger_is_busy(void);
-
-void logger_log_serial(const uint8_t *frame, uint16_t size);
+bool logger_has_error(void);
+bool logger_send_frame(const uint8_t *data, uint16_t size);
+void logger_service(void);
 
 #endif /* LOGGER_H */

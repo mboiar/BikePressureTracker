@@ -1,128 +1,86 @@
 #include "fft.h"
+
 #include "ADXL.h"
 #include "arm_math.h"
-#include "stdint.h"
 
-#define FFT_SIZE 4096U
-#define FFT_MAGIC 0x31544646 /* 'F' 'F' 'T' '1' */
+#define GRAVITY_SCALE 1000.0f
 
 typedef struct
 {
-    uint16_t npeaks;
-    float min_peak;
-    uint16_t guard;
-    uint16_t min_bin;
     arm_rfft_fast_instance_f32 rfft;
-    float32_t hann[FFT_SIZE], fft_in[FFT_SIZE], fft_out[FFT_SIZE];
-    float32_t amp_scale;
-    float mag[FFT_SIZE / 2];
-    fft_pkt_t pkt;
-} fft_t;
+    float32_t window[FFT_SIZE];
+    float32_t input[FFT_SIZE];
+    float32_t output[FFT_SIZE];
+    float32_t amplitude_scale;
+} fft_state_t;
 
-static fft_t fft;
+static fft_state_t fft;
 
 fft_status_t fft_init(const fft_config_t *config)
 {
-    if (config == NULL)
+    if (config == NULL || config->freq_sampling != FFT_SAMPLE_RATE_HZ)
     {
         return FFT_ERR;
     }
 
-    arm_status fft_status = arm_rfft_fast_init_f32(&fft.rfft, FFT_SIZE);
-    if (fft_status != ARM_MATH_SUCCESS)
+    if (arm_rfft_fast_init_f32(&fft.rfft, FFT_SIZE) != ARM_MATH_SUCCESS)
     {
         return FFT_ERR;
     }
 
-    float sum = 0;
-    for (int i = 0; i < FFT_SIZE; i++)
+    float32_t window_sum = 0.0f;
+    for (uint32_t i = 0; i < FFT_SIZE; ++i)
     {
-        fft.hann[i] = 0.5f * (1.0f - arm_cos_f32(2 * PI * i / (FFT_SIZE - 1)));
-        sum += fft.hann[i];
+        fft.window[i] = 0.5f * (1.0f - arm_cos_f32(2.0f * PI * i / (FFT_SIZE - 1U)));
+        window_sum += fft.window[i];
     }
 
-    fft.amp_scale = 2.0f / sum; // single-sided amplitude, window-gain corrected
-    fft.pkt.fs_hz = config->freq_sampling;
-    fft.npeaks = NPEAKS;
-    fft.guard = config->guard;
-
-    if (config->min_bin > FFT_SIZE / 2)
-    {
-        return FFT_ERR;
-    }
-
-    fft.min_bin = config->min_bin;
-    fft.min_peak = config->min_peak;
-
-    fft.pkt.magic = FFT_MAGIC;
-
+    fft.amplitude_scale = 2.0f / window_sum;
     return FFT_OK;
 }
 
-static void pick_peaks(float *m, peak_t *out)
+fft_status_t fft_process_frame(const uint8_t *frame, uint16_t *spectrum)
 {
-    for (int k = 0; k < fft.npeaks; k++)
+    if (frame == NULL || spectrum == NULL)
     {
-        float v;
-        uint32_t idx;
-        arm_max_f32(&m[fft.min_bin], FFT_SIZE / 2 - fft.min_bin - 1, &v, &idx);
-        idx += fft.min_bin;
-        if (v < fft.min_peak)
-        {
-            out[k].f_hz = 0;
-            out[k].amp_g = 0;
-            continue;
-        }
-
-        float a = m[idx - 1], c = m[idx + 1]; // parabolic interpolation
-        float den = a - 2.0f * v + c;
-        float d = (den != 0.0f) ? 0.5f * (a - c) / den : 0.0f;
-        out[k].f_hz = (idx + d) * (float)fft.pkt.fs_hz / FFT_SIZE;
-        out[k].amp_g = v - 0.25f * (a - c) * d;
-
-        for (int j = (int)idx - fft.guard; j <= (int)idx + fft.guard; j++)
-            if (j >= 0 && j < FFT_SIZE / 2)
-                m[j] = 0.0f;
-    }
-}
-
-void fft_process_frame(const uint8_t *frame, fft_pkt_t *pkt)
-{
-    if (frame == NULL || pkt == NULL)
-    {
-        return;
+        return FFT_ERR;
     }
 
-    for (int ax = 0; ax < ADXL_NUM_AXES; ax++)
+    for (uint32_t axis = 0; axis < ADXL_NUM_AXES; ++axis)
     {
-        const volatile uint8_t *p = &frame[ax * 2];
-        float mean = 0;
-        uint16_t clipped = 0;
-        for (int i = 0; i < FFT_SIZE; i++, p += ADXL_BYTES_PER_SAMPLE)
-        {
-            int16_t v = adxl_parse(p);
-            if (adxl_is_clipped(v))
-            {
-                clipped++;
-            }
+        const volatile uint8_t *sample = &frame[axis * 2U];
+        float32_t mean = 0.0f;
 
-            fft.fft_in[i] = adxl_get_scaled(v, ax);
-            mean += fft.fft_in[i];
+        for (uint32_t i = 0; i < FFT_SIZE; ++i, sample += ADXL_BYTES_PER_SAMPLE)
+        {
+            uint16_t raw_bits = (uint16_t)sample[0] | ((uint16_t)sample[1] << 8);
+            int16_t raw = (int16_t)raw_bits;
+            fft.input[i] = adxl_get_scaled(raw, (uint8_t)axis);
+            mean += fft.input[i];
         }
+
         mean /= FFT_SIZE;
-        for (int i = 0; i < FFT_SIZE; i++)
-            fft.fft_in[i] = (fft.fft_in[i] - mean) * fft.hann[i];
+        for (uint32_t i = 0; i < FFT_SIZE; ++i)
+        {
+            fft.input[i] = (fft.input[i] - mean) * fft.window[i];
+        }
 
-        arm_rfft_fast_f32(&fft.rfft, fft.fft_in, fft.fft_out, 0);
-        arm_cmplx_mag_f32(fft.fft_out, fft.mag, FFT_SIZE / 2);
-        arm_scale_f32(fft.mag, fft.amp_scale, fft.mag, FFT_SIZE / 2);
-        fft.mag[0] = 0.0f;
-        pick_peaks(fft.mag, fft.pkt.peak[ax]);
+        arm_rfft_fast_f32(&fft.rfft, fft.input, fft.output, 0);
 
-        fft.pkt.clip[ax] = clipped;
+        for (uint32_t bin = FFT_FIRST_BIN; bin <= FFT_LAST_BIN; ++bin)
+        {
+            float32_t real = fft.output[2U * bin];
+            float32_t imag = fft.output[2U * bin + 1U];
+            float32_t magnitude;
+            arm_sqrt_f32(real * real + imag * imag, &magnitude);
+
+            float32_t milligravity = magnitude * fft.amplitude_scale * GRAVITY_SCALE;
+            uint32_t index = axis * FFT_BIN_COUNT + (bin - FFT_FIRST_BIN);
+            spectrum[index] = (milligravity >= 65535.0f)
+                                  ? UINT16_MAX
+                                  : (uint16_t)(milligravity + 0.5f);
+        }
     }
 
-    *pkt = fft.pkt;
-
-    fft.pkt.frame++;
+    return FFT_OK;
 }

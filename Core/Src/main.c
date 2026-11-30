@@ -105,8 +105,11 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  const fft_config_t config = {.freq_sampling = 800, .guard = 3, .min_bin = 3, .min_peak = 0.05f};
-  fft_init(&config);
+  const fft_config_t config = {.freq_sampling = FFT_SAMPLE_RATE_HZ};
+  if (fft_init(&config) != FFT_OK)
+  {
+    Error_Handler();
+  }
 
   const adxl_config_t adxl_config = {.range = ADXL_RANGE_16G,
                                      .resolution = ADXL_RESOLUTION_13BIT,
@@ -127,15 +130,34 @@ int main(void)
     Error_Handler();
   }
 
-  fft_pkt_t pkt;
+  static uint16_t spectrum[ADXL_NUM_AXES * FFT_BIN_COUNT];
 
   while (1)
   {
-    if (!logger_is_busy()) {
+    logger_service();
+    if (logger_has_error())
+    {
+      Error_Handler();
+    }
+
+    if (!logger_is_busy())
+    {
       uint8_t *frame = adxl_acquire_frame();
-      if (frame != NULL) {
-        fft_process_frame(frame, &pkt);
-        logger_log_serial((uint8_t*)&pkt, sizeof(fft_pkt_t));
+      if (frame != NULL)
+      {
+        fft_status_t status = fft_process_frame(frame, spectrum);
+        if (adxl_release_frame(frame) != ADXL_OK)
+        {
+          Error_Handler();
+        }
+        if (status != FFT_OK)
+        {
+          Error_Handler();
+        }
+        if (!logger_send_frame((const uint8_t *)spectrum, sizeof(spectrum)))
+        {
+          Error_Handler();
+        }
       }
     }
 
@@ -205,8 +227,11 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  logger_send_frame("Error\n", 7);
   while (1)
   {
+    logger_service();
+    HAL_Delay(1);
   }
   /* USER CODE END Error_Handler_Debug */
 }

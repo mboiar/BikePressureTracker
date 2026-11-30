@@ -95,5 +95,6 @@ int16_t adxl_parse(const uint8_t *p);
 float adxl_get_scaled(int16_t v, uint8_t axis);
 
 uint8_t *adxl_acquire_frame(void);
+adxl_status_t adxl_release_frame(const uint8_t *frame);
 
 #endif /* ADXL_H */

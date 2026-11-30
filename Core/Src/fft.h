@@ -1,10 +1,14 @@
 #ifndef FFT_H
 #define FFT_H
 
-#include <ADXL.h>
+#include "ADXL.h"
 #include <stdint.h>
 
-#define NPEAKS 8U
+#define FFT_SIZE 4096U
+#define FFT_SAMPLE_RATE_HZ 800U
+#define FFT_FIRST_BIN 3U
+#define FFT_LAST_BIN 512U
+#define FFT_BIN_COUNT (FFT_LAST_BIN - FFT_FIRST_BIN + 1U)
 
 typedef enum
 {
@@ -14,36 +18,11 @@ typedef enum
 
 typedef struct
 {
-    float f_hz;
-    float amp_g;
-} peak_t;
-
-typedef struct
-{
-    uint32_t magic;
-    uint32_t frame;
-    uint16_t fs_hz;
-    uint16_t clip[ADXL_NUM_AXES];
-    peak_t peak[3][NPEAKS];
-} fft_pkt_t;
-
-typedef struct
-{
-    uint16_t freq_sampling; /* Sampling frequency */
-    uint16_t min_bin;
-    uint16_t guard;
-    float min_peak; /* Mininum peak amplitude */
+    uint16_t freq_sampling;
 } fft_config_t;
 
-/** @brief Initialize FFT module.
- *  @param config FFT config
- *  @retval FFT_ERR on error, otherwise FFT_OK
- */
+/** Output is axis-major uint16_t magnitudes in milligravity, bins 3 through 512. */
 fft_status_t fft_init(const fft_config_t *config);
-
-/** @brief Process data frame.
- *  @param frame data buffer
- */
-void fft_process_frame(const uint8_t *frame, fft_pkt_t *pkt);
+fft_status_t fft_process_frame(const uint8_t *frame, uint16_t *spectrum);
 
 #endif /* FFT_H */
