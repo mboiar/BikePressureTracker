@@ -52,6 +52,21 @@ and write the full spectrum to CSV:
     uv run python utils/parser.py <uart_capture> [spectrum.csv]
 ```
 
+Plot the average spectrum for each axis across all frames, or overlay multiple CSV
+files and select an inclusive frame-ID range:
+
+```powershell
+uv run python utils/plot_spectrum.py spectrum.csv
+uv run python utils/plot_spectrum.py run-a.csv run-b.csv --start-frame 12 --end-frame 40
+uv run python utils/plot_spectrum.py run-a.csv run-b.csv --output comparison.png
+uv run python utils/plot_spectrum.py run-a.csv run-b.csv --peaks 8
+```
+
+Each file is averaged independently and shown as a separate line with its filename
+in the legend. The five most prominent local peaks per file and axis are marked by
+default; use `--peaks 0` to disable peak markers. The CSV stores frame IDs rather
+than timestamps, so ranges are selected by frame ID.
+
 Each packet is at most 64 bytes: `SP`, protocol version, little-endian frame/chunk
 indices and count, payload length, CRC-16/CCITT-FALSE, then payload. Payload
 values are little-endian `uint16_t` milligravity magnitudes, ordered X/Y/Z then
